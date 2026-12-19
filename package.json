@@ -1,0 +1,57 @@
+{
+  "name": "glance-screen-assistant",
+  "productName": "Glance",
+  "version": "1.0.0",
+  "description": "Ultra-low-latency Windows screen-aware voice assistant powered by free OpenRouter models.",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node tests/smoke.test.js",
+    "build:icon": "node scripts/generate-icon.js",
+    "build:app": "electron-builder --win dir"
+  },
+  "build": {
+    "appId": "com.glance.assistant",
+    "productName": "Glance",
+    "asar": false,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json",
+      "!.models-cache/**",
+      "!tests/**",
+      "!scripts/**",
+      "!.env"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico"
+    }
+  },
+  "keywords": [
+    "electron",
+    "openrouter",
+    "voice-assistant",
+    "screen-reader",
+    "ai"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@huggingface/transformers": "^4.0.1",
+    "dotenv": "^16.4.7"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.18.0"
+  }
+}

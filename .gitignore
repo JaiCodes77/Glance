@@ -1,0 +1,6 @@
+node_modules/
+.env
+.glance-config.json
+.models-cache/
+*.log
+dist/
