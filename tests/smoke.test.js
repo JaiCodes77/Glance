@@ -16,6 +16,7 @@ const { buildTrayIconPng } = require('../src/tray');
 const { wavBufferToFloat32, cleanWhisperTranscript } = require('../src/whisper-stt');
 const { downsampleFloat32, encodePcmWav, TARGET_SAMPLE_RATE } = require('../src/renderer/audio-capture');
 const { renderMarkdown } = require('../src/renderer/markdown');
+const { formatHotkey } = require('../src/platform');
 
 let passed = 0;
 
@@ -149,6 +150,32 @@ test('wavBufferToFloat32 decodes 16kHz PCM WAV and normalizes quiet mics', () =>
 test('cleanWhisperTranscript strips [BLANK_AUDIO] and extra spaces', () => {
   assert.strictEqual(cleanWhisperTranscript('  [BLANK_AUDIO] What is   MVCC? (silence) '), 'What is MVCC?');
   assert.strictEqual(cleanWhisperTranscript('[BLANK_AUDIO]'), '');
+});
+
+test('stealth mode asks for the on-screen question and allows longer screen text', () => {
+  const ocrText = 'x'.repeat(8000);
+  const ctx = buildUserContextText({ ocrText, mode: 'stealth', maxOcrChars: 9000 });
+  assert.ok(ctx.includes('Find the question or task on this screen'));
+  assert.ok(ctx.includes(ocrText));
+  assert.ok(!buildUserContextText({ ocrText, mode: 'explain' }).includes('x'.repeat(4501)));
+});
+
+test('stealth hotkey defaults to Alt+Z, persists, and reaches the settings panel', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'glance-test-'));
+  try {
+    const store = new ConfigStore(tmpDir);
+    assert.strictEqual(store.getAll().hotkeyStealth, 'Alt+Z');
+    store.update({ hotkeyStealth: 'Alt+X' });
+    assert.strictEqual(new ConfigStore(tmpDir).getPublicSettings().hotkeyStealth, 'Alt+X');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('formatHotkey uses Mac key names only on macOS', () => {
+  assert.strictEqual(formatHotkey('Alt+Z', true), 'Option+Z');
+  assert.strictEqual(formatHotkey('CommandOrControl+Shift+E', true), 'Cmd+Shift+E');
+  assert.strictEqual(formatHotkey('Alt+Z', false), 'Alt+Z');
 });
 
 if (!process.exitCode) {

@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('glanceAPI', {
   onStartListening: (cb) => onChannel('start-listening', cb),
   onStopAndSend: (cb) => onChannel('stop-and-send', cb),
   onStartExplain: (cb) => onChannel('start-explain', cb),
+  onStartStealth: (cb) => onChannel('start-stealth', cb),
   onOpenSettings: (cb) => onChannel('open-settings', cb),
   onTranscriptReady: (cb) => onChannel('transcript-ready', cb),
   onStreamFallback: (cb) => onChannel('stream-fallback', cb),

@@ -4,3 +4,4 @@ node_modules/
 .models-cache/
 *.log
 dist/
+bin/

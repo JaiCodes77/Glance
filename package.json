@@ -2,13 +2,15 @@
   "name": "glance-screen-assistant",
   "productName": "Glance",
   "version": "1.0.0",
-  "description": "Ultra-low-latency Windows screen-aware voice assistant powered by free OpenRouter models.",
+  "description": "Ultra-low-latency screen-aware voice assistant for Windows and macOS powered by free OpenRouter models.",
   "main": "src/main.js",
   "scripts": {
+    "prestart": "node scripts/build-mac-native.js",
     "start": "electron .",
     "test": "node tests/smoke.test.js",
     "build:icon": "node scripts/generate-icon.js",
-    "build:app": "electron-builder --win dir"
+    "build:app": "electron-builder --win dir",
+    "build:mac": "node scripts/build-mac-app.js"
   },
   "build": {
     "appId": "com.glance.assistant",
@@ -20,6 +22,7 @@
     "files": [
       "src/**/*",
       "assets/**/*",
+      "bin/**/*",
       "package.json",
       "!.models-cache/**",
       "!tests/**",
@@ -36,6 +39,17 @@
         }
       ],
       "icon": "assets/icon.ico"
+    },
+    "mac": {
+      "target": "dir",
+      "icon": "assets/icon-mac.png",
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "extendInfo": {
+        "LSUIElement": true,
+        "NSMicrophoneUsageDescription": "Glance listens to your spoken question. Speech is transcribed on this Mac."
+      }
     }
   },
   "keywords": [

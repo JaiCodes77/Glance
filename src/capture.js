@@ -32,7 +32,7 @@ async function captureActiveScreen() {
   });
 
   if (!sources || sources.length === 0) {
-    throw new Error('Could not capture screen. Check Windows screen capture permissions.');
+    throw new Error('Could not capture screen. Check your screen capture permissions.');
   }
 
   const displayIdStr = String(display.id);

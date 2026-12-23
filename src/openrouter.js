@@ -57,7 +57,7 @@ const SAFETY_NET_MODELS = [
   'nvidia/nemotron-3-ultra-550b-a55b:free',
 ];
 
-const SYSTEM_INSTRUCTION = `You are Glance, an ultra-fast, razor-sharp technical explainer floating over the user's Windows screen.
+const SYSTEM_INSTRUCTION = `You are Glance, an ultra-fast, razor-sharp technical explainer floating over the user's screen.
 
 How to answer:
 - Pinpoint the EXACT line, phrase, term, or code snippet the user is asking about using:
@@ -69,6 +69,27 @@ How to answer:
 - Default length: 2-4 crisp sentences or up to 3 short bullet points. Only write more if the user explicitly asks for a deep dive or step-by-step breakdown.
 - For technical jargon (CS, AI/ML, systems, crypto, finance, code), explain BOTH what it means simply AND why it matters in the context on screen.
 - Use clean minimal Markdown: **bold** for the core takeaway, inline \`code\` for exact symbols/terms.`;
+
+const STEALTH_INSTRUCTION = `You are Glance. Read the text of the user's screen, find the question or task on it, and answer it.
+
+Finding the question:
+- The screen text comes from OCR: expect menus and sidebars, which you should ignore, and small recognition errors.
+- OCR confuses look-alikes (O/o/0, S/s, l/I/1) and prints -> as →. Restore the name that was clearly intended, e.g. lengthofList is lengthOfList.
+- If there are several questions, answer the one nearest the mouse cursor, otherwise the most prominent one.
+- If there is no question or task on screen, say so in one sentence and stop.
+
+How to answer:
+- Coding problem: one or two sentences on the approach, then a complete, correct solution in one fenced code block, then time and space complexity on one line. Use the language and the exact function signature visible on screen; if none is visible, use Python. Respect every stated constraint.
+- Bug or failing code: name the cause in one sentence, then give the corrected code.
+- Multiple choice: start with the correct option in **bold**, then one sentence on why.
+- Anything else: lead with the direct answer, then only the explanation needed to back it up.
+- No filler, no restating the question, no mention of OCR or screenshots. Clean minimal Markdown.`;
+
+// Voice/explain answers are kept short; stealth answers need room for a full code solution and problem statement.
+const ANSWER_PROFILES = {
+  default: { instruction: SYSTEM_INSTRUCTION, maxTokens: 460, maxOcrChars: 4500 },
+  stealth: { instruction: STEALTH_INSTRUCTION, maxTokens: 2000, maxOcrChars: 9000 },
+};
 
 function getModelMeta(modelId) {
   return (
@@ -105,7 +126,7 @@ function buildFallbackChain({ primaryModel, fallbackModel1, fallbackModel2 }) {
   return Array.from(new Set(raw));
 }
 
-function buildUserContextText({ ocrText, nearbyText, cursorLine, selectedText, userQuestion, mode }) {
+function buildUserContextText({ ocrText, nearbyText, cursorLine, selectedText, userQuestion, mode, maxOcrChars = 4500 }) {
   const blocks = [];
 
   if (selectedText && selectedText.trim()) {
@@ -119,13 +140,15 @@ function buildUserContextText({ ocrText, nearbyText, cursorLine, selectedText, u
   }
 
   if (ocrText && ocrText.trim()) {
-    // Keep OCR payload crisp (~4,500 chars max) so TTFT stays sub-second
-    const trimmedOcr = ocrText.trim().slice(0, 4500);
+    // Keep OCR payload crisp (~4,500 chars max by default) so TTFT stays sub-second
+    const trimmedOcr = ocrText.trim().slice(0, maxOcrChars);
     blocks.push(`FULL VISIBLE SCREEN TEXT (OCR):\n"""\n${trimmedOcr}\n"""`);
   }
 
   if (userQuestion && userQuestion.trim()) {
     blocks.push(`USER QUESTION: ${userQuestion.trim()}`);
+  } else if (mode === 'stealth') {
+    blocks.push('USER REQUEST: Find the question or task on this screen and answer it.');
   } else if (mode === 'explain') {
     blocks.push(
       'USER REQUEST: Concisely explain the highlighted text above (or if none, explain the exact line marked >>> [LINE AT CURSOR] and its technical terms).'
@@ -173,7 +196,7 @@ class OpenRouterService {
     }
   }
 
-  async _streamSingleModel({ model, messages, signal, firstTokenTimeoutMs = 9500, onChunk }) {
+  async _streamSingleModel({ model, messages, signal, maxTokens = 460, firstTokenTimeoutMs = 9500, onChunk }) {
     const apiKey = this._requireApiKey();
     const startedAt = Date.now();
     let firstTokenMs = null;
@@ -199,7 +222,7 @@ class OpenRouterService {
         model,
         stream: true,
         temperature: 0.25,
-        max_tokens: 460,
+        max_tokens: maxTokens,
         ...buildReasoningPayload(model),
         messages,
       };
@@ -327,6 +350,7 @@ class OpenRouterService {
     selectedText = '',
     userQuestion = '',
     mode = 'voice',
+    stealth = false,
     onChunk,
     onFallback,
   }) {
@@ -336,6 +360,7 @@ class OpenRouterService {
     const abortController = new AbortController();
     this.activeAbort = abortController;
 
+    const profile = stealth ? ANSWER_PROFILES.stealth : ANSWER_PROFILES.default;
     const textBody = buildUserContextText({
       ocrText,
       nearbyText,
@@ -343,6 +368,7 @@ class OpenRouterService {
       selectedText,
       userQuestion,
       mode,
+      maxOcrChars: profile.maxOcrChars,
     });
 
     const chain = buildFallbackChain({ primaryModel, fallbackModel1, fallbackModel2 });
@@ -393,7 +419,7 @@ class OpenRouterService {
           : textBody;
 
         const messages = [
-          { role: 'system', content: SYSTEM_INSTRUCTION },
+          { role: 'system', content: profile.instruction },
           ...this.history,
           { role: 'user', content: userContent },
         ];
@@ -403,6 +429,7 @@ class OpenRouterService {
             model,
             messages,
             signal: abortController.signal,
+            maxTokens: profile.maxTokens,
             firstTokenTimeoutMs: withImage ? 8000 : 10000,
             onChunk,
           });
@@ -451,6 +478,7 @@ module.exports = {
   FREE_MODEL_CATALOG,
   SAFETY_NET_MODELS,
   SYSTEM_INSTRUCTION,
+  STEALTH_INSTRUCTION,
   buildFallbackChain,
   buildReasoningPayload,
   buildUserContextText,

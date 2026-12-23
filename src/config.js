@@ -13,6 +13,7 @@ const DEFAULTS = {
   sendScreenshotImage: false,
   hotkeyAsk: 'Alt+Space',
   hotkeyExplain: 'Alt+E',
+  hotkeyStealth: 'Alt+Z',
   autoStopOnSilence: true,
   silenceMs: 1100,
   drawCursorReticle: true,
@@ -77,6 +78,7 @@ class ConfigStore {
       fallbackModel2: saved.fallbackModel2 || envFile.GLANCE_FALLBACK_2 || DEFAULTS.fallbackModel2,
       hotkeyAsk: saved.hotkeyAsk || envFile.GLANCE_HOTKEY_ASK || DEFAULTS.hotkeyAsk,
       hotkeyExplain: saved.hotkeyExplain || envFile.GLANCE_HOTKEY_EXPLAIN || DEFAULTS.hotkeyExplain,
+      hotkeyStealth: saved.hotkeyStealth || envFile.GLANCE_HOTKEY_STEALTH || DEFAULTS.hotkeyStealth,
     };
   }
 
@@ -96,6 +98,7 @@ class ConfigStore {
       sendScreenshotImage: Boolean(this.data.sendScreenshotImage),
       hotkeyAsk: this.data.hotkeyAsk,
       hotkeyExplain: this.data.hotkeyExplain,
+      hotkeyStealth: this.data.hotkeyStealth,
       autoStopOnSilence: Boolean(this.data.autoStopOnSilence),
       silenceMs: Number(this.data.silenceMs) || DEFAULTS.silenceMs,
       drawCursorReticle: Boolean(this.data.drawCursorReticle),

@@ -1,5 +1,6 @@
 const zlib = require('zlib');
 const { Tray, Menu, nativeImage } = require('electron');
+const { IS_MAC } = require('./platform');
 
 function crc32(buf) {
   let c = 0xffffffff;
@@ -95,6 +96,7 @@ function buildTrayIconPng(size = 32) {
 function createTray({
   onAsk,
   onExplain,
+  onStealth,
   onOpenSettings,
   onToggleOverlay,
   onToggleAutoStart,
@@ -103,12 +105,15 @@ function createTray({
   hotkeys,
 }) {
   const iconBuffer = buildTrayIconPng(32);
-  const icon = nativeImage.createFromBuffer(iconBuffer).resize({ width: 16, height: 16 });
+  const icon = IS_MAC
+    ? nativeImage.createFromBuffer(iconBuffer, { scaleFactor: 2 }) // 16pt, sharp on Retina
+    : nativeImage.createFromBuffer(iconBuffer).resize({ width: 16, height: 16 });
   const tray = new Tray(icon);
 
   function refreshMenu(currentHotkeys) {
     const askLabel = currentHotkeys.hotkeyAsk || 'Alt+Space';
     const explainLabel = currentHotkeys.hotkeyExplain || 'Alt+E';
+    const stealthLabel = currentHotkeys.hotkeyStealth || 'Alt+Z';
     const autoStartChecked = getAutoStartEnabled ? Boolean(getAutoStartEnabled()) : false;
 
     tray.setToolTip(`Glance — Ask (${askLabel}) · Explain Highlight (${explainLabel})`);
@@ -116,6 +121,7 @@ function createTray({
     const template = [
       { label: `Ask Screen (${askLabel})`, click: onAsk },
       { label: `Explain Highlight / Cursor (${explainLabel})`, click: onExplain },
+      { label: `Stealth Answer (${stealthLabel})`, click: onStealth },
       { type: 'separator' },
       { label: 'Show / Hide Modal', click: onToggleOverlay },
       { label: 'Settings & API Key', click: onOpenSettings },
@@ -123,7 +129,7 @@ function createTray({
 
     if (onToggleAutoStart) {
       template.push({
-        label: 'Start with Windows',
+        label: IS_MAC ? 'Start at Login' : 'Start with Windows',
         type: 'checkbox',
         checked: autoStartChecked,
         click: (menuItem) => {
@@ -140,7 +146,8 @@ function createTray({
   }
 
   refreshMenu(hotkeys);
-  tray.on('click', onToggleOverlay);
+  // On macOS a click opens the menu, so toggling here as well would do both at once
+  if (!IS_MAC) tray.on('click', onToggleOverlay);
 
   return { tray, refreshMenu };
 }

@@ -11,7 +11,8 @@ const WORKER_SCRIPT = path.join(__dirname, 'win-worker.ps1');
  * Avoids PowerShell cold-start latency (~400ms) on every hotkey press.
  */
 class WindowsNativeWorker {
-  constructor() {
+  constructor(label = 'Windows') {
+    this.label = label;
     this.proc = null;
     this.rl = null;
     this.readyPromise = null;
@@ -21,19 +22,23 @@ class WindowsNativeWorker {
     this.disposed = false;
   }
 
+  _spawn() {
+    return spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', WORKER_SCRIPT],
+      {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      }
+    );
+  }
+
   start() {
     if (this.readyPromise) return this.readyPromise;
     this.disposed = false;
 
     this.readyPromise = new Promise((resolve) => {
-      const proc = spawn(
-        'powershell.exe',
-        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', WORKER_SCRIPT],
-        {
-          stdio: ['pipe', 'pipe', 'pipe'],
-          windowsHide: true,
-        }
-      );
+      const proc = this._spawn();
 
       this.proc = proc;
       this.rl = readline.createInterface({ input: proc.stdout });
@@ -76,20 +81,20 @@ class WindowsNativeWorker {
           if (msg.ok) {
             entry.resolve(msg.data);
           } else {
-            entry.reject(new Error(msg.error || 'Windows worker error'));
+            entry.reject(new Error(msg.error || `${this.label} worker error`));
           }
         }
       });
 
       proc.stderr.on('data', (chunk) => {
         const txt = chunk.toString().trim();
-        if (txt) console.error('[win-worker stderr]', txt);
+        if (txt) console.error(`[${this.label} helper stderr]`, txt);
       });
 
       proc.on('exit', () => {
         for (const entry of this.pending.values()) {
           clearTimeout(entry.timer);
-          entry.reject(new Error('Windows helper exited unexpectedly.'));
+          entry.reject(new Error(`${this.label} helper exited unexpectedly.`));
         }
         this.pending.clear();
         this.proc = null;
@@ -107,7 +112,7 @@ class WindowsNativeWorker {
 
   async _call(payload, timeoutMs = 8000) {
     if (this.disposed) {
-      throw new Error('Windows helper is stopped.');
+      throw new Error(`${this.label} helper is stopped.`);
     }
     await this.start();
     if (!this.proc || !this.proc.stdin.writable) {
@@ -119,7 +124,7 @@ class WindowsNativeWorker {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`Windows helper timed out on ${payload.op}`));
+        reject(new Error(`${this.label} helper timed out on ${payload.op}`));
       }, timeoutMs);
 
       this.pending.set(id, { resolve, reject, timer });
@@ -160,7 +165,7 @@ class WindowsNativeWorker {
     this.disposed = true;
     for (const entry of this.pending.values()) {
       clearTimeout(entry.timer);
-      entry.reject(new Error('Windows helper disposed.'));
+      entry.reject(new Error(`${this.label} helper disposed.`));
     }
     this.pending.clear();
     if (this.rl) {

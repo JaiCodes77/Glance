@@ -51,6 +51,7 @@
 
   const idleHotkeyAsk = document.getElementById('idle-hotkey-ask');
   const idleHotkeyExplain = document.getElementById('idle-hotkey-explain');
+  const idleHotkeyStealth = document.getElementById('idle-hotkey-stealth');
 
   const settingsForm = document.getElementById('settings-form');
   const inputApiKey = document.getElementById('input-apikey');
@@ -60,6 +61,7 @@
   const selectFallback2 = document.getElementById('select-fallback-2');
   const inputHotkeyAsk = document.getElementById('input-hotkey-ask');
   const inputHotkeyExplain = document.getElementById('input-hotkey-explain');
+  const inputHotkeyStealth = document.getElementById('input-hotkey-stealth');
   const inputSilence = document.getElementById('input-silence');
   const selectSpeechRate = document.getElementById('select-speech-rate');
   const checkVad = document.getElementById('check-vad');
@@ -76,6 +78,7 @@
     sendScreenshotImage: false,
     activeHotkeyAsk: 'Alt+Space',
     activeHotkeyExplain: 'Alt+E',
+    activeHotkeyStealth: 'Alt+Z',
     autoStopOnSilence: true,
     silenceMs: 1100,
     drawCursorReticle: true,
@@ -444,7 +447,7 @@
       showView('answer');
       answerLoader.classList.add('hidden');
       answerContent.classList.remove('streaming');
-      answerError.textContent = `Microphone error: ${err.message || 'Check Windows mic permissions.'}`;
+      answerError.textContent = `Microphone error: ${err.message || 'Check your microphone permissions.'}`;
       answerError.classList.remove('hidden');
     }
   }
@@ -506,10 +509,12 @@
 
     const askKey = settings.activeHotkeyAsk || settings.hotkeyAsk || 'Alt+Space';
     const explainKey = settings.activeHotkeyExplain || settings.hotkeyExplain || 'Alt+E';
+    const stealthKey = settings.activeHotkeyStealth || settings.hotkeyStealth || 'Alt+Z';
 
     hintHotkey.textContent = askKey;
     idleHotkeyAsk.textContent = askKey;
     idleHotkeyExplain.textContent = explainKey;
+    idleHotkeyStealth.textContent = stealthKey;
 
     apiKeyStatus.textContent = settings.hasApiKey ? `Saved (${settings.apiKeyMasked})` : 'Not set';
     apiKeyStatus.classList.toggle('ok', Boolean(settings.hasApiKey));
@@ -519,6 +524,7 @@
     selectFallback2.value = settings.fallbackModel2 || 'google/gemma-4-26b-a4b-it:free';
     inputHotkeyAsk.value = settings.hotkeyAsk || 'Alt+Space';
     inputHotkeyExplain.value = settings.hotkeyExplain || 'Alt+E';
+    inputHotkeyStealth.value = settings.hotkeyStealth || 'Alt+Z';
     inputSilence.value = settings.silenceMs || 1100;
     checkVad.checked = settings.autoStopOnSilence !== false;
     checkVision.checked = Boolean(settings.sendScreenshotImage);
@@ -629,6 +635,7 @@
       fallbackModel2: selectFallback2.value,
       hotkeyAsk: inputHotkeyAsk.value.trim() || 'Alt+Space',
       hotkeyExplain: inputHotkeyExplain.value.trim() || 'Alt+E',
+      hotkeyStealth: inputHotkeyStealth.value.trim() || 'Alt+Z',
       silenceMs: Number(inputSilence.value) || 1100,
       speechRate: Number(selectSpeechRate.value) || 1,
       autoStopOnSilence: checkVad.checked,
@@ -670,6 +677,7 @@
   // --- Main Process IPC Events ---
 
   api.onStartListening(({ capture, settings: latestSettings }) => {
+    modalEl.classList.remove('stealth');
     if (latestSettings) applySettingsToUi(latestSettings);
     beginListening({ capture, followup: false });
   });
@@ -681,6 +689,7 @@
   });
 
   api.onStartExplain(({ capture, selectedText, settings: latestSettings }) => {
+    modalEl.classList.remove('stealth');
     if (latestSettings) applySettingsToUi(latestSettings);
     if (!settings.hasApiKey) {
       openSettingsPanel();
@@ -695,6 +704,27 @@
       includeScreen: true,
       resetHistory: true,
       chipLabel: label,
+    });
+  });
+
+  api.onStartStealth(({ capture, hidden, settings: latestSettings }) => {
+    modalEl.classList.add('stealth');
+    recorder.cancel();
+    api.setListeningState(false);
+    resetWaveform();
+    if (latestSettings) applySettingsToUi(latestSettings);
+    if (!settings.hasApiKey) {
+      openSettingsPanel();
+      return;
+    }
+    prepareCapture(capture);
+    dispatchQuery({
+      mode: 'stealth',
+      includeScreen: true,
+      resetHistory: true,
+      chipLabel: hidden
+        ? 'Stealth: answering the question on screen'
+        : 'Warning: this popup may be VISIBLE in screen shares',
     });
   });
 

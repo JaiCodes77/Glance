@@ -8,12 +8,17 @@ const {
   clipboard,
   screen,
   session,
+  shell,
+  systemPreferences,
 } = require('electron');
 
 const { ConfigStore } = require('./config');
 const { captureActiveScreen } = require('./capture');
 const { OpenRouterService, FREE_MODEL_CATALOG, shortModelName } = require('./openrouter');
+const { IS_MAC, formatHotkey } = require('./platform');
 const { WindowsNativeWorker } = require('./win-worker');
+const { MacNativeWorker } = require('./mac-worker');
+const { showHiddenFromCapture, allowCapture } = require('./stealth');
 const { WhisperSttService } = require('./whisper-stt');
 const { createTray } = require('./tray');
 
@@ -31,7 +36,9 @@ let whisperStt = null;
 let isListening = false;
 let isBusyCapturing = false;
 let isQuitting = false;
-let activeHotkeys = { hotkeyAsk: 'Alt+Space', hotkeyExplain: 'Alt+E' };
+let stealthMode = false; // true while the popup belongs to a stealth answer and must stay out of screen shares
+let accessibilityPrompted = false;
+let activeHotkeys = { hotkeyAsk: 'Alt+Space', hotkeyExplain: 'Alt+E', hotkeyStealth: 'Alt+Z' };
 
 // Holds the in-flight background OCR + selection promise for the latest screen capture
 let latestScreenContextPromise = null;
@@ -104,6 +111,8 @@ function createOverlayWindow() {
     skipTaskbar: true,
     alwaysOnTop: true,
     hasShadow: false,
+    // A macOS panel floats over full-screen apps and takes typing without deactivating the app underneath
+    ...(IS_MAC ? { type: 'panel' } : {}),
     backgroundColor: '#00000000',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -114,7 +123,7 @@ function createOverlayWindow() {
   });
 
   win.setAlwaysOnTop(true, 'screen-saver');
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true });
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
   win.on('close', (event) => {
@@ -129,16 +138,30 @@ function createOverlayWindow() {
   return win;
 }
 
-function showOverlayAt(display, cursor, width = DEFAULT_WIDTH, height = DEFAULT_HEIGHT) {
-  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+function positionOverlay(display, cursor, width, height) {
   const pos = computeWindowPosition(display, cursor, width, height);
   overlayWindow.setBounds(
     { x: pos.x, y: pos.y, width: Math.round(width), height: Math.round(height) },
     false
   );
   overlayWindow.setAlwaysOnTop(true, 'screen-saver');
+}
+
+function showOverlayAt(display, cursor, width = DEFAULT_WIDTH, height = DEFAULT_HEIGHT) {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  if (stealthMode) {
+    stealthMode = false;
+    allowCapture(overlayWindow);
+  }
+  positionOverlay(display, cursor, width, height);
   overlayWindow.show();
   overlayWindow.focus();
+}
+
+function showStealthOverlayAt(display, cursor, width, height) {
+  stealthMode = true;
+  positionOverlay(display, cursor, width, height);
+  return showHiddenFromCapture(overlayWindow);
 }
 
 function showOverlayDefault() {
@@ -155,7 +178,25 @@ function showOverlayDefault() {
   overlayWindow.focus();
 }
 
+// Without this permission macOS returns only the wallpaper, or nothing, instead of raising an error
+async function requireMacScreenPermission() {
+  if (!IS_MAC || systemPreferences.getMediaAccessStatus('screen') === 'granted') return;
+  await captureActiveScreen().catch(() => {}); // Makes macOS show its prompt and list the app in Settings
+  shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+  throw new Error(
+    'Screen Recording is off. Turn it on for Glance (or your terminal, if you used npm start) in System Settings > Privacy & Security > Screen & System Audio Recording, then restart Glance.'
+  );
+}
+
+// macOS records silence instead of failing when the microphone is blocked
+async function requireMacMicPermission() {
+  if (!IS_MAC || (await systemPreferences.askForMediaAccess('microphone'))) return;
+  throw new Error('Microphone is off. Turn it on for Glance in System Settings > Privacy & Security > Microphone.');
+}
+
 async function captureScreenAndStartOcr() {
+  await requireMacScreenPermission();
+
   // Read any selected text BEFORE hiding/focusing our own overlay so Chrome/X remains focused
   const selectionPromise = winWorker.getSelectedText();
 
@@ -214,6 +255,7 @@ async function handleAskHotkey() {
       whisperStt.warmUp().catch(() => {});
     }
 
+    await requireMacMicPermission();
     const { capture, selectedText } = await captureScreenAndStartOcr();
     aiService.resetSession();
 
@@ -241,6 +283,12 @@ async function handleExplainHotkey() {
   isBusyCapturing = true;
   isListening = false;
 
+  // Reading highlighted text needs Accessibility on macOS; without it Glance uses the line under the cursor
+  if (IS_MAC && !accessibilityPrompted) {
+    accessibilityPrompted = true;
+    systemPreferences.isTrustedAccessibilityClient(true);
+  }
+
   try {
     configStore.reloadFromEnv();
     const settings = configStore.getAll();
@@ -263,6 +311,48 @@ async function handleExplainHotkey() {
   } catch (err) {
     console.error('[main] Explain hotkey error:', err);
     showOverlayDefault();
+    overlayWindow.webContents.send('stream-error', {
+      requestId: null,
+      message: err.message || 'Failed to capture screen.',
+    });
+  } finally {
+    isBusyCapturing = false;
+  }
+}
+
+async function handleStealthHotkey() {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+
+  // The stealth popup never takes focus, so Esc does not reach it: a second press hides it
+  if (stealthMode && overlayWindow.isVisible()) {
+    aiService.cancelActiveRequest();
+    overlayWindow.hide();
+    return;
+  }
+
+  if (isBusyCapturing) return;
+  isBusyCapturing = true;
+  isListening = false;
+
+  try {
+    configStore.reloadFromEnv();
+    const settings = configStore.getAll();
+    aiService.configure(settings.apiKey);
+
+    const { capture, selectedText } = await captureScreenAndStartOcr();
+    aiService.resetSession();
+
+    const hidden = showStealthOverlayAt(capture.display, capture.cursor, DEFAULT_WIDTH, 220);
+    overlayWindow.webContents.send('start-stealth', {
+      capture,
+      selectedText,
+      hidden,
+      settings: getEnrichedPublicSettings(),
+    });
+  } catch (err) {
+    console.error('[main] Stealth hotkey error:', err);
+    const cursor = screen.getCursorScreenPoint();
+    showStealthOverlayAt(screen.getDisplayNearestPoint(cursor), { screenX: cursor.x, screenY: cursor.y }, DEFAULT_WIDTH, 220);
     overlayWindow.webContents.send('stream-error', {
       requestId: null,
       message: err.message || 'Failed to capture screen.',
@@ -302,17 +392,27 @@ function registerHotkeys() {
     () => handleExplainHotkey()
   );
 
+  const registeredStealth = tryRegisterShortcut(
+    cfg.hotkeyStealth,
+    ['Alt+Z', 'Ctrl+Shift+Z'],
+    () => handleStealthHotkey()
+  );
+
   activeHotkeys = {
     hotkeyAsk: registeredAsk || cfg.hotkeyAsk,
     hotkeyExplain: registeredExplain || cfg.hotkeyExplain,
+    hotkeyStealth: registeredStealth || cfg.hotkeyStealth,
   };
+  for (const key of Object.keys(activeHotkeys)) {
+    activeHotkeys[key] = formatHotkey(activeHotkeys[key]);
+  }
 
   if (trayController) {
     trayController.refreshMenu(activeHotkeys);
   }
 
   console.log(
-    `[glance] Ready. Voice + Screen: ${activeHotkeys.hotkeyAsk} | Explain Highlight: ${activeHotkeys.hotkeyExplain}`
+    `[glance] Ready. Voice + Screen: ${activeHotkeys.hotkeyAsk} | Explain Highlight: ${activeHotkeys.hotkeyExplain} | Stealth: ${activeHotkeys.hotkeyStealth}`
   );
 }
 
@@ -321,6 +421,7 @@ function getEnrichedPublicSettings() {
     ...configStore.getPublicSettings(),
     activeHotkeyAsk: activeHotkeys.hotkeyAsk,
     activeHotkeyExplain: activeHotkeys.hotkeyExplain,
+    activeHotkeyStealth: activeHotkeys.hotkeyStealth,
     modelCatalog: FREE_MODEL_CATALOG,
   };
 }
@@ -350,7 +451,8 @@ function registerIpcHandlers() {
 
     if (
       updated.hotkeyAsk !== prev.hotkeyAsk ||
-      updated.hotkeyExplain !== prev.hotkeyExplain
+      updated.hotkeyExplain !== prev.hotkeyExplain ||
+      updated.hotkeyStealth !== prev.hotkeyStealth
     ) {
       registerHotkeys();
     }
@@ -391,7 +493,7 @@ function registerIpcHandlers() {
           ? whisperStt
               .transcribeWavBase64(audioWavBase64)
               .catch(async (err) => {
-                console.error('[whisper] failed, falling back to Windows SAPI:', err.message);
+                console.error('[whisper] failed, falling back to the native recognizer:', err.message);
                 return winWorker.transcribeWavBase64(audioWavBase64).catch(() => ({ text: '', ms: 0 }));
               })
           : Promise.resolve(null),
@@ -434,6 +536,7 @@ function registerIpcHandlers() {
         selectedText: ctx.selectedText,
         userQuestion,
         mode,
+        stealth: stealthMode, // Also covers typed and spoken follow-ups to a stealth answer
         onFallback: (info) => {
           if (overlayWindow && !overlayWindow.isDestroyed()) {
             overlayWindow.webContents.send('stream-fallback', {
@@ -539,6 +642,13 @@ if (!gotLock) {
 
   app.setAppUserModelId('com.glance.assistant');
 
+  if (IS_MAC) {
+    app.dock.hide(); // Menu bar app: no Dock icon
+    app.on('activate', () => {
+      if (overlayWindow && !overlayWindow.isDestroyed()) showOverlayDefault();
+    });
+  }
+
   app.whenReady().then(() => {
     session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
       if (permission === 'media' || permission === 'audioCapture') {
@@ -553,10 +663,10 @@ if (!gotLock) {
     aiService = new OpenRouterService();
     aiService.configure(configStore.getAll().apiKey);
 
-    // Pre-warm lightweight Windows OCR helper; Whisper stays asleep (0 MB RAM) until Alt+Space is pressed and auto-sleeps after 5m idle
-    winWorker = new WindowsNativeWorker();
+    // Pre-warm lightweight native OCR helper; Whisper stays asleep (0 MB RAM) until Alt+Space is pressed and auto-sleeps after 5m idle
+    winWorker = IS_MAC ? new MacNativeWorker() : new WindowsNativeWorker();
     winWorker.start().then((caps) => {
-      console.log(`[glance] Windows native helper ready (OCR=${caps.hasOcr}, SAPI=${caps.hasStt})`);
+      console.log(`[glance] ${winWorker.label} native helper ready (OCR=${caps.hasOcr}, SAPI=${caps.hasStt})`);
     });
 
     // Prefer persistent userData models cache when packaged (or dev .models-cache if present)
@@ -574,6 +684,7 @@ if (!gotLock) {
       hotkeys: activeHotkeys,
       onAsk: () => handleAskHotkey(),
       onExplain: () => handleExplainHotkey(),
+      onStealth: () => handleStealthHotkey(),
       onToggleOverlay: () => {
         if (!overlayWindow || overlayWindow.isDestroyed()) return;
         if (overlayWindow.isVisible()) {
@@ -620,6 +731,12 @@ if (!gotLock) {
     });
   });
 
+  // Quits that do not come from our tray menu (Cmd+Q, shutdown, macOS "Quit & Reopen" after granting a
+  // permission) would otherwise be cancelled by the overlay's hide-instead-of-close handler
+  app.on('before-quit', () => {
+    isQuitting = true;
+  });
+
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
     if (winWorker) {
@@ -631,6 +748,6 @@ if (!gotLock) {
   });
 
   app.on('window-all-closed', () => {
-    // Keep running in the Windows system tray
+    // Keep running in the system tray / menu bar
   });
 }

@@ -155,4 +155,5 @@ const icoPath = path.join(outDir, 'icon.ico');
 const pngPath = path.join(outDir, 'icon.png');
 fs.writeFileSync(icoPath, buildIco());
 fs.writeFileSync(pngPath, renderGlancePng(256));
+fs.writeFileSync(path.join(outDir, 'icon-mac.png'), renderGlancePng(1024)); // macOS packaging needs 512px or more
 console.log(`Generated ${icoPath} and ${pngPath}`);
